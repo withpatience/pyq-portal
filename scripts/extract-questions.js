@@ -6,48 +6,46 @@ const ROOT = path.join(__dirname, '..');
 const PAPERS_DIR = path.join(ROOT, 'public', 'papers');
 const OUTPUT = path.join(ROOT, 'public', 'questions.json');
 
-const QUESTION_STARTERS = /^(what|define|explain|describe|discuss|derive|find|prove|show|write|state|list|compare|differentiate|draw|sketch|calculate|determine|analyze|apply|justify|illustrate|give|mention|how|why|when|where|which|who|is|are|can|do|does|identify|outline|enumerate|formulate|solve)/i;
+const QUESTION_VERBS = /\b(explain|define|describe|discuss|mention|list|state|write|compare|differentiate|derive|prove|show|draw|sketch|calculate|determine|analyze|justify|illustrate|give|enumerate|outline|formulate|solve|identify|what|which|why|how|when|where|who)\b/i;
 
 function cleanText(text) {
-  return text
-    .replace(/\s+/g, ' ')
-    .replace(/^\s*(\d+|[ivxlc]+|[a-z])\s*[\.\)]\s*/i, '')
-    .replace(/^\s*\(\s*(\d+|[a-z]|[ivxlc]+)\s*\)\s*/i, '')
-    .replace(/^\s*Q\s*\.?\s*\d+\s*[\.\:\)]?\s*/i, '')
-    .replace(/^\s*[-•*]\s*/, '')
-    .trim();
+  let t = text.replace(/\s+/g, ' ').trim();
+  // Strip leading junk: marks, numbers, single letters, PART labels
+  let prev;
+  do {
+    prev = t;
+    t = t.replace(/^\s*[\d\.\)\;,\|_\-%#]+\s*/g, '');
+    t = t.replace(/^\s*[a-z]\s+/gi, '');
+    t = t.replace(/^\s*PART\s+[A-Z]?\s+/i, '');
+    t = t.replace(/^\s*\(\s*\d+\s*M\s*\)\s*/i, '');
+    t = t.replace(/^\s*Q\s*\.?\s*\d+\s*[\.\:\)]?\s*/i, '');
+  } while (t !== prev);
+  return t.trim();
 }
 
 function looksLikeQuestion(text) {
   const t = text.trim();
-  if (t.length < 15 || t.length > 600) return false;
-  if (t.split(' ').length < 3) return false;
-  return t.endsWith('?') || QUESTION_STARTERS.test(t);
+  if (t.length < 20 || t.length > 320) return false;
+  if (/^\s*PART\b/i.test(t)) return false;
+  if (/^\s*DEPARTMENT\b/i.test(t)) return false;
+  const words = t.split(/\s+/).filter(w => /[a-zA-Z]{2,}/.test(w));
+  if (words.length < 4) return false;
+  if (t.endsWith('?')) return true;
+  if (QUESTION_VERBS.test(t)) return true;
+  return false;
 }
 
 function splitIntoQuestions(pageText) {
-  const lines = pageText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const chunks = [];
-  let buf = '';
-
-  for (const line of lines) {
-    const isMarker = /^(\d+|[ivxlc]+|[a-z])\s*[\.\)]\s+/i.test(line)
-      || /^Q\s*\.?\s*\d+/i.test(line)
-      || /^\(\s*\d+\s*\)/.test(line)
-      || /^\(\s*[a-z]\s*\)/i.test(line);
-
-    if (isMarker && buf) { chunks.push(buf); buf = line; }
-    else { buf = buf ? buf + ' ' + line : line; }
-  }
-  if (buf) chunks.push(buf);
-
-  return chunks.map(cleanText).filter(looksLikeQuestion);
+  // Collapse all whitespace to single spaces (OCR breaks each word to its own line)
+  const s = pageText.replace(/\s+/g, ' ').trim();
+  // Split on sentence terminators — keep the terminator
+  const sentences = s.match(/[^.!?]+[.!?]+/g) || [];
+  return sentences.map(cleanText).filter(looksLikeQuestion);
 }
 
 async function parsePdf(filePath) {
   const data = fs.readFileSync(filePath);
   const pageTexts = [];
-
   const parsed = await pdfParse(data, {
     pagerender: (pageData) =>
       pageData.getTextContent({ normalizeWhitespace: true, disableCombineTextItems: false })
@@ -57,7 +55,6 @@ async function parsePdf(filePath) {
           return text;
         })
   });
-
   if (!pageTexts.length && parsed.text) pageTexts.push(parsed.text);
   return { pageTexts, numPages: parsed.numpages };
 }
@@ -67,10 +64,8 @@ function extractMeta(filePath) {
   const parts = rel.split(path.sep);
   const subject = parts.length > 2 ? parts[1] : (parts.length > 1 ? parts[0] : 'General');
   const name = path.basename(filePath, '.pdf');
-
   const yearMatch = (name + ' ' + rel).match(/(20\d{2}|19\d{2})/);
   const semMatch = (name + ' ' + rel).match(/(?:sem|semester)[\s_\-]*(\d+|[ivxlc]+)/i);
-
   return {
     subject: subject.replace(/[-_]/g, ' '),
     year: yearMatch ? yearMatch[1] : null,
@@ -83,7 +78,6 @@ async function main() {
     console.error(`Papers directory not found: ${PAPERS_DIR}`);
     process.exit(1);
   }
-
   const pdfs = [];
   (function walk(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -92,12 +86,9 @@ async function main() {
       else if (e.name.toLowerCase().endsWith('.pdf')) pdfs.push(full);
     }
   })(PAPERS_DIR);
-
   console.log(`Found ${pdfs.length} PDFs\n`);
-
   const allQuestions = [];
   let failed = 0;
-
   for (let i = 0; i < pdfs.length; i++) {
     const f = pdfs[i];
     const rel = path.relative(ROOT, f);
@@ -106,7 +97,6 @@ async function main() {
       const { pageTexts } = await parsePdf(f);
       const meta = extractMeta(f);
       let count = 0;
-
       pageTexts.forEach((text, pageIdx) => {
         splitIntoQuestions(text).forEach((q, qi) => {
           allQuestions.push({
@@ -127,14 +117,8 @@ async function main() {
       console.log(`FAILED: ${err.message}`);
     }
   }
-
   fs.writeFileSync(OUTPUT, JSON.stringify(allQuestions, null, 2));
   console.log(`\nTotal: ${allQuestions.length} questions from ${pdfs.length - failed}/${pdfs.length} PDFs`);
   console.log(`Written to ${OUTPUT}`);
-
-  if (allQuestions.length < pdfs.length * 3) {
-    console.log(`\n⚠️  Low question count. Some PDFs may be scanned images needing OCR.`);
-  }
 }
-
 main().catch(e => { console.error(e); process.exit(1); });
