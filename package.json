@@ -3,6 +3,10 @@
   "private": true,
   "scripts": {
     "build": "node build-index.js",
+    "build-questions": "node scripts/extract-questions.js",
     "start": "node build-index.js && npx serve public"
+  },
+  "dependencies": {
+    "pdf-parse": "^1.1.1"
   }
 }
