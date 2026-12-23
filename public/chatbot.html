@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PYQ Question Finder</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --border:#334155; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin-bottom: 20px; font-size: 0.9rem; }
+  .searchbar { display: flex; gap: 8px; }
+  input[type=text] { flex:1; padding: 12px 16px; border-radius: 8px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size: 1rem; }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { padding: 12px 20px; border-radius: 8px; border:0; background:var(--accent); color:#0f172a; font-weight: 600; cursor: pointer; font-size: 1rem; }
+  .status { color: var(--muted); font-size: 0.85rem; margin: 12px 2px; }
+  .result { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  .result .q { font-size: 1rem; line-height: 1.5; margin-bottom: 8px; }
+  .result .meta { font-size: 0.8rem; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .result a { color: var(--accent); text-decoration: none; }
+  .result a:hover { text-decoration: underline; }
+  .empty { text-align: center; padding: 40px 20px; color: var(--muted); }
+  .tag { display: inline-block; padding: 2px 8px; background: #0f172a; border: 1px solid var(--border); border-radius: 999px; font-size: 0.75rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🔍 PYQ Question Finder</h1>
+  <div class="sub">Type a topic — get matching questions from previous year papers. No answers generated.</div>
+
+  <form class="searchbar" id="form">
+    <input type="text" id="q" placeholder="e.g. deadlocks in operating systems" autocomplete="off" autofocus>
+    <button type="submit">Search</button>
+  </form>
+
+  <div class="status" id="status"></div>
+  <div id="results"></div>
+</div>
+
+<script>
+const STOP = new Set("a an the and or but if then else of to in on at by for with from as is are was were be been being this that these those it its their there here what which who whom whose how why when where do does did doing done have has had having i you he she we they me him her us them my your his our their".split(" "));
+
+let QUESTIONS = [];
+
+async function load() {
+  const status = document.getElementById('status');
+  status.textContent = 'Loading question index...';
+  try {
+    const res = await fetch('questions.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    QUESTIONS = await res.json();
+    status.textContent = `${QUESTIONS.length} questions indexed. Type a topic to search.`;
+  } catch (e) {
+    status.textContent = `Failed to load questions.json (${e.message}). Run "npm run build-questions" first.`;
+  }
+}
+
+function tokenize(str) {
+  return str.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+    .filter(t => t.length > 1 && !STOP.has(t));
+}
+
+function score(queryTokens, question) {
+  const qTokens = tokenize(question);
+  if (!qTokens.length) return 0;
+  const qSet = new Set(qTokens);
+
+  let hits = 0;
+  for (const qt of queryTokens) {
+    if (qSet.has(qt)) hits++;
+    else for (const t of qSet) {
+      if (t.startsWith(qt) || qt.startsWith(t)) { hits += 0.5; break; }
+    }
+  }
+  const phrase = queryTokens.join(' ');
+  const phraseBonus = phrase.length > 5 && question.toLowerCase().includes(phrase) ? 3 : 0;
+  return (hits / queryTokens.length) + phraseBonus;
+}
+
+function search(query) {
+  const tokens = tokenize(query);
+  if (!tokens.length) return [];
+  return QUESTIONS.map(item => ({ item, score: score(tokens, item.question) }))
+    .filter(x => x.score > 0.15)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 30)
+    .map(x => x.item);
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function render(results, query) {
+  const el = document.getElementById('results');
+  if (!results.length) {
+    el.innerHTML = `<div class="empty">No matching questions found for "${escapeHtml(query)}". Try different keywords.</div>`;
+    return;
+  }
+  el.innerHTML = results.map(r => {
+    const meta = [];
+    if (r.subject) meta.push(`<span class="tag">${escapeHtml(r.subject)}</span>`);
+    if (r.year) meta.push(`<span class="tag">${r.year}</span>`);
+    if (r.semester) meta.push(`<span class="tag">Sem ${escapeHtml(String(r.semester))}</span>`);
+    if (r.page) meta.push(`<span class="tag">Page ${r.page}</span>`);
+    const link = r.source ? `<a href="${encodeURI(r.source)}${r.page ? '#page=' + r.page : ''}" target="_blank">Open PDF →</a>` : '';
+    return `<div class="result">
+      <div class="q">${escapeHtml(r.question)}</div>
+      <div class="meta">${meta.join('')} ${link}</div>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  if (!QUESTIONS.length) {
+    document.getElementById('status').textContent = 'Index not loaded. Run "npm run build-questions".';
+    return;
+  }
+  const t0 = performance.now();
+  const results = search(q);
+  document.getElementById('status').textContent = `${results.length} result(s) for "${q}" (${(performance.now() - t0).toFixed(1)} ms)`;
+  render(results, q);
+});
+
+load();
+</script>
+</body>
+</html>
